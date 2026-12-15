@@ -1,0 +1,9 @@
+{
+  "name": "shopnow-frontend",
+  "version": "1.0.0",
+  "description": "ShopNow frontend: serves the UI and proxies /api to the backend",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=18" },
+  "dependencies": { "express": "^4.21.2" }
+}

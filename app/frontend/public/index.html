@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ShopNow</title>
+  <style>
+    :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2330; --muted:#6b7280; --line:#e5e7eb;
+            --accent:#2563eb; --ok:#15803d; --bad:#b91c1c; --warn:#b45309; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--ink); }
+    header { background:var(--ink); color:#fff; padding:16px 24px; display:flex; align-items:center; gap:12px; }
+    header h1 { margin:0; font-size:20px; }
+    .badge { padding:3px 10px; border-radius:999px; font-size:12px; font-weight:600; background:#fff2; }
+    main { max-width:1040px; margin:24px auto; padding:0 16px; display:grid; gap:20px; }
+    .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px 18px; }
+    .card h2 { margin:0 0 12px; font-size:15px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); }
+    .status-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; }
+    .stat .k { font-size:12px; color:var(--muted); }
+    .stat .v { font-family: ui-monospace, Menlo, monospace; font-size:14px; word-break:break-all; margin-top:2px; }
+    .up { color:var(--ok); font-weight:600; } .down { color:var(--bad); font-weight:600; }
+    .products { display:grid; grid-template-columns:repeat(auto-fill,minmax(220px,1fr)); gap:12px; }
+    .product { border:1px solid var(--line); border-radius:8px; padding:12px; display:flex; flex-direction:column; gap:6px; }
+    .product .name { font-weight:600; }
+    .product .meta { font-size:13px; color:var(--muted); }
+    button { background:var(--accent); color:#fff; border:0; border-radius:6px; padding:8px 10px; cursor:pointer; font-weight:600; }
+    button:disabled { background:#9ca3af; cursor:not-allowed; }
+    table { width:100%; border-collapse:collapse; font-size:14px; }
+    th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); }
+    th { color:var(--muted); font-weight:500; }
+    .mono { font-family: ui-monospace, Menlo, monospace; font-size:12px; }
+    .row { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }
+    .note { font-size:13px; color:var(--muted); }
+    #toast { position:fixed; bottom:20px; right:20px; background:var(--ink); color:#fff; padding:10px 14px; border-radius:8px; opacity:0; transition:opacity .2s; }
+    #toast.show { opacity:1; }
+    .err { color:var(--bad); font-size:13px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>🛒 ShopNow</h1>
+    <span class="badge" id="env">…</span>
+  </header>
+
+  <main>
+    <section class="card">
+      <div class="row">
+        <h2>Live system status</h2>
+        <label class="note"><input type="checkbox" id="auto" checked /> auto-refresh every 2s</label>
+      </div>
+      <div class="status-grid">
+        <div class="stat"><div class="k">Frontend served by</div><div class="v" id="fe-host">…</div></div>
+        <div class="stat"><div class="k">Backend served by</div><div class="v" id="be-host">…</div></div>
+        <div class="stat"><div class="k">Backend uptime</div><div class="v" id="be-uptime">…</div></div>
+        <div class="stat"><div class="k">Postgres</div><div class="v" id="db">…</div></div>
+        <div class="stat"><div class="k">Redis</div><div class="v" id="redis">…</div></div>
+        <div class="stat"><div class="k">Total visits (Redis)</div><div class="v" id="visits">…</div></div>
+      </div>
+      <p class="note">Backend URL as seen by the frontend: <span class="mono" id="be-url">…</span></p>
+      <p class="err" id="status-err"></p>
+    </section>
+
+    <section class="card">
+      <div class="row">
+        <h2>Products</h2>
+        <span class="note">cache: <span class="mono" id="cache">…</span> · served by <span class="mono" id="prod-host">…</span></span>
+      </div>
+      <div class="products" id="products"></div>
+      <p class="err" id="products-err"></p>
+    </section>
+
+    <section class="card">
+      <h2>Recent orders</h2>
+      <table>
+        <thead><tr><th>#</th><th>Product</th><th>Qty</th><th>Handled by backend</th><th>Time (UTC)</th></tr></thead>
+        <tbody id="orders"></tbody>
+      </table>
+      <p class="err" id="orders-err"></p>
+    </section>
+  </main>
+
+  <div id="toast"></div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const money = (c) => "$" + (c / 100).toFixed(2);
+    const fmtUptime = (s) => s < 60 ? s + "s" : s < 3600 ? Math.floor(s/60) + "m " + (s%60) + "s" : Math.floor(s/3600) + "h " + Math.floor((s%3600)/60) + "m";
+    const updown = (el, v) => { el.textContent = v || "unknown"; el.className = "v " + (v === "up" ? "up" : "down"); };
+
+    function toast(msg) {
+      const t = $("toast"); t.textContent = msg; t.classList.add("show");
+      setTimeout(() => t.classList.remove("show"), 2500);
+    }
+
+    async function getJSON(url, opts) {
+      const r = await fetch(url, opts);
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.error || ("HTTP " + r.status));
+      return data;
+    }
+
+    async function loadStatus() {
+      try {
+        const r = await fetch("/status");
+        const s = await r.json();
+        $("env").textContent = (s.frontend.app_env || "").toUpperCase();
+        $("fe-host").textContent = s.frontend.hostname;
+        $("be-url").textContent = s.frontend.backend_url;
+        if (s.backend) {
+          $("be-host").textContent = s.backend.hostname;
+          $("be-uptime").textContent = fmtUptime(s.backend.uptime_seconds);
+          updown($("db"), s.backend.database);
+          updown($("redis"), s.backend.redis);
+          $("visits").textContent = s.backend.visits ?? "n/a";
+          $("status-err").textContent = "";
+        } else {
+          ["be-host","be-uptime","visits"].forEach(id => $(id).textContent = "—");
+          updown($("db"), "unknown"); updown($("redis"), "unknown");
+          $("status-err").textContent = s.error || "backend unreachable";
+        }
+      } catch (e) {
+        $("status-err").textContent = "frontend unreachable: " + e.message;
+      }
+    }
+
+    async function loadProducts() {
+      try {
+        const d = await getJSON("/api/products");
+        $("cache").textContent = d.cache;
+        $("prod-host").textContent = d.served_by;
+        $("products").innerHTML = d.products.map(p => `
+          <div class="product">
+            <div class="name">${p.name}</div>
+            <div class="meta">${money(p.price_cents)} · ${p.stock} in stock</div>
+            <button ${p.stock < 1 ? "disabled" : ""} onclick="buy(${p.id}, this)">Buy one</button>
+          </div>`).join("");
+        $("products-err").textContent = "";
+      } catch (e) {
+        $("products-err").textContent = "Could not load products: " + e.message;
+      }
+    }
+
+    async function loadOrders() {
+      try {
+        const d = await getJSON("/api/orders");
+        $("orders").innerHTML = d.orders.length
+          ? d.orders.map(o => `<tr><td>${o.id}</td><td>${o.product}</td><td>${o.quantity}</td><td class="mono">${o.served_by}</td><td class="mono">${o.created_at}</td></tr>`).join("")
+          : `<tr><td colspan="5" class="note">No orders yet. Buy something!</td></tr>`;
+        $("orders-err").textContent = "";
+      } catch (e) {
+        $("orders-err").textContent = "Could not load orders: " + e.message;
+      }
+    }
+
+    async function buy(id, btn) {
+      btn.disabled = true;
+      try {
+        const d = await getJSON("/api/orders", {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ product_id: id, quantity: 1 }),
+        });
+        toast(`Order #${d.order_id} placed (backend ${d.served_by})`);
+      } catch (e) {
+        toast("Order failed: " + e.message);
+      }
+      await Promise.all([loadProducts(), loadOrders()]);
+    }
+
+    function refreshAll() { loadStatus(); loadProducts(); loadOrders(); }
+    refreshAll();
+    setInterval(() => { if ($("auto").checked) refreshAll(); }, 2000);
+  </script>
+</body>
+</html>
