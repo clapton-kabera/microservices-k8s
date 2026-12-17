@@ -79,9 +79,16 @@ target/
 *.rar
 *.7z
 
-#=========================================
-# 6. terraform files
-#=========================================
-terraform/.terraform/
-terraform/*.tfstate*
+# Dependencies / caches
+node_modules/
+__pycache__/
 
+# Terraform (any folder)
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars          # often ends up holding passwords
+crash.log
+
+# Keep resiliency evidence even though *.log is ignored
+!docs/**/*.log
