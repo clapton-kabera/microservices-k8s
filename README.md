@@ -1,144 +1,115 @@
-# ShopNow — application code
+# ShopNow: ECS (Fargate) vs EKS benchmark
 
-This repo contains the **application only**. Everything that packages, ships and runs it
-(Dockerfiles, docker-compose, Terraform, ECS task definitions, Kubernetes manifests) is
-**your** DevOps work for the lab and does not exist yet.
-
-```
-shopnow/
-├── app/
-│   ├── frontend/        Node.js 18+ / Express  — UI + proxy to backend
-│   └── backend/         Python 3.12 / Flask    — REST API on Postgres + Redis
-├── scripts/
-│   └── probe.sh         Prints one status line per second; used to measure recovery
-└── README.md            ← you are here (the "app contract")
-```
-
-Suggested places for your work (create as you go): `docker-compose.yml` at the root,
-`app/*/Dockerfile`, `infra/` (Terraform), `k8s/` (manifests), `docs/` (write-ups, screenshots).
-
----
-
-## Architecture
+The same 4-tier app (frontend, backend API, Postgres, Redis) deployed three
+ways: locally with Docker Compose, on Amazon ECS Fargate, and on Amazon EKS
+Auto Mode, to decide which orchestrator suits ShopNow.
 
 ```
- Browser ──HTTP──▶ frontend :3000 ──HTTP (BACKEND_URL)──▶ backend :5000 ──▶ postgres :5432
-                                                                     └──▶ redis    :6379
+Browser -> ALB -> frontend (Node) --HTTP--> backend (Flask) -> Postgres
+                                                           \-> Redis
 ```
 
-The browser only ever talks to the **frontend**. The frontend calls the backend
-**server-side** using `BACKEND_URL`. Because of that, the value of `BACKEND_URL` is
-where your service discovery shows up:
+| | Local | ECS (Fargate) | EKS (Auto Mode) |
+|---|---|---|---|
+| Defined in | `docker-compose.yml` | `infra/ecs-app/*.tf` | `k8s/*.yaml` |
+| Load balancer | none (port 3000) | ALB, defined in Terraform | ALB, created from the Ingress |
+| Service discovery | Compose DNS: `backend` | Cloud Map: `backend.shopnow.local` | CoreDNS: `backend` |
+| DB password | `.env` | SSM Parameter Store, injected by ECS | SSM -> Kubernetes Secret |
 
-| Environment | `BACKEND_URL` would look like |
-|---|---|
-| docker-compose | `http://backend:5000` (compose service name) |
-| ECS + Cloud Map | `http://backend.<namespace>:5000` |
-| EKS | `http://backend:5000` (Kubernetes Service name) |
+## Repository layout
 
----
+```
+app/frontend, app/backend   Application code + Dockerfiles
+docker-compose.yml          Local environment
+infra/foundation/           Terraform: VPC, ECR, ECS cluster, EKS cluster, DB password
+infra/ecs-app/              Terraform: everything ShopNow needs on ECS
+k8s/                        Kubernetes manifests for EKS
+scripts/                    push.sh, k8s-deploy.sh, probe.sh, teardown.sh
+docs/                       App contract, explain-back, results, comparison
+```
 
-## Frontend (`app/frontend`)
+## Prerequisites
 
-| | |
-|---|---|
-| Runtime | Node.js 18+ (use Node 22) |
-| Install | `npm ci --omit=dev` (a `package-lock.json` is included) |
-| Start | `node server.js` |
-| Port | `3000` (override with `PORT`) |
-| Liveness / LB health check | `GET /health` → 200, never calls the backend |
-| Shutdown | Handles `SIGTERM` gracefully |
+AWS CLI v2 (authenticated), Terraform >= 1.5, Docker with buildx, kubectl
+1.35+, and the Session Manager plugin if you want ECS Exec.
 
-**Environment variables**
+## Run it
 
-| Variable | Default | Purpose |
-|---|---|---|
-| `BACKEND_URL` | `http://localhost:5000` | Where the backend lives. **Required** in any real deployment. |
-| `APP_ENV` | `local` | Label shown in the UI header badge. Set to `docker`, `ecs`, `eks`. |
-| `PORT` | `3000` | Listen port |
-| `BACKEND_TIMEOUT_MS` | `3000` | Timeout for calls to the backend |
-
-**Routes**
-
-| Route | What it does |
-|---|---|
-| `GET /` | The UI |
-| `GET /status` | Frontend hostname + backend `/api/info` in one JSON object |
-| `ANY /api/*` | Proxied as-is to `BACKEND_URL` |
-
----
-
-## Backend (`app/backend`)
-
-| | |
-|---|---|
-| Runtime | Python 3.12+ |
-| Install | `pip install -r requirements.txt` |
-| Start (containers) | `gunicorn -b 0.0.0.0:5000 -w 2 app:app` |
-| Port | `5000` |
-| Liveness | `GET /health` → 200 always (no dependency checks) |
-| Readiness | `GET /ready` → 200 if Postgres reachable, 503 otherwise |
-
-**Environment variables**
-
-| Variable | Default | Purpose |
-|---|---|---|
-| `DB_HOST` | `localhost` | Postgres host |
-| `DB_PORT` | `5432` | |
-| `DB_NAME` | `shopnow` | |
-| `DB_USER` | `shopnow` | |
-| `DB_PASSWORD` | `shopnow` | Treat as a secret |
-| `REDIS_HOST` | `localhost` | Redis host |
-| `REDIS_PORT` | `6379` | |
-| `CACHE_TTL_SECONDS` | `30` | Product list cache TTL |
-| `APP_VERSION` | `1.0.0` | Shown in `/api/info`, handy to prove a new image rolled out |
-
-**API**
-
-| Route | Notes |
-|---|---|
-| `GET /api/info` | hostname, uptime, version, db/redis status, visit counter |
-| `GET /api/products` | Cached in Redis; response says `cache: hit / miss / unavailable` |
-| `GET /api/orders` | Last 10 orders, each with the backend hostname that handled it |
-| `POST /api/orders` | Body `{"product_id": 1, "quantity": 1}` → 201, or 409 if out of stock |
-
-**Behaviour you can rely on (and demo)**
-
-- **Schema is automatic.** On first DB use the backend creates its tables and seeds 6
-  products. No migration step needed.
-- **Survives a database reset.** If Postgres restarts with empty storage, the backend
-  notices the missing tables, recreates and reseeds them, and carries on.
-- **Redis is optional.** If Redis is down, the API still works; only the cache and the
-  visit counter stop. `/ready` stays 200.
-- **Postgres is required.** If it's down, data endpoints return 503 and `/ready` returns
-  503. `/health` stays 200 so the orchestrator does not restart a healthy backend
-  just because the DB is having a bad moment.
-
----
-
-## Postgres & Redis
-
-Use the official images. The backend needs a database and user matching `DB_NAME`,
-`DB_USER`, `DB_PASSWORD`; the official Postgres image creates them from
-`POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`. Redis needs no configuration.
-
----
-
-## Run without containers (optional sanity check)
+### 1. Locally
 
 ```bash
-# with a local postgres + redis running
-cd app/backend  && pip install -r requirements.txt && python app.py      # :5000
-cd app/frontend && npm ci && BACKEND_URL=http://localhost:5000 node server.js  # :3000
+cp .env.example .env
+docker compose up --build -d
+open http://localhost:3000            # badge: DOCKER
+./scripts/probe.sh http://localhost:3000
 ```
 
-## Measuring recovery
+### 2. Foundation (about 15-20 min, mostly EKS)
 
 ```bash
-./scripts/probe.sh http://localhost:3000          # local
-./scripts/probe.sh http://<alb-dns-name> 0.5 | tee docs/ecs-resiliency.log
+cd infra/foundation
+cp terraform.tfvars.example terraform.tfvars    # set your region
+terraform init && terraform apply
+cd ../..
 ```
 
-Each line shows which frontend and backend container answered, so with 2+ replicas you
-can also *see* load balancing happen. On errors it prints `❌`, and when service comes
-back it prints `✅ RECOVERED after Ns`.
+### 3. Push images
+
+```bash
+./scripts/push.sh v1
+```
+
+### 4. ECS
+
+```bash
+terraform -chdir=infra/ecs-app init
+terraform -chdir=infra/ecs-app apply            # var image_tag defaults to v1
+terraform -chdir=infra/ecs-app output app_url   # ready after 2-3 min; badge: ECS
+```
+
+### 5. EKS
+
+```bash
+./scripts/k8s-deploy.sh v1                      # prints the app URL; badge: EKS
+```
+
+### 6. Ship a new version
+
+```bash
+./scripts/push.sh v2
+terraform -chdir=infra/ecs-app apply -var image_tag=v2
+./scripts/k8s-deploy.sh v2
+```
+
+`/api/info` reports `version: v2` once the rollout finishes.
+
+### 7. Tear down (every evening)
+
+```bash
+./scripts/teardown.sh
+```
+
+Order matters. The ALB that EKS creates from the Ingress is not in Terraform
+state, so Kubernetes resources must go first or `terraform destroy` hangs on
+the VPC. The script handles the order.
+
+## Design decisions
+
+| Decision | Lab choice | Why | Production alternative |
+|---|---|---|---|
+| IaC layout | Two root modules: `foundation` and `ecs-app` | Rebuild the app layer in ~3 min without touching the 15-min EKS cluster | Same, with an S3 state backend and locking |
+| EKS compute | Auto Mode | No node groups, no load balancer controller to install | Managed node groups or Karpenter + AWS Load Balancer Controller |
+| Postgres, Redis | Containers, ephemeral storage | Same app on both platforms; no RDS wait | RDS and ElastiCache |
+| ECS discovery | Cloud Map private DNS | Required by the brief | ECS Service Connect |
+| Secrets | One SSM SecureString for both platforms | Single source of truth, nothing in git | Same, or Secrets Manager with rotation |
+| Image tags | ECR `IMMUTABLE` | Every deployment traceable to one build | Same, tagged with the git SHA in CI |
+| Base images for DBs | `public.ecr.aws/docker/library/*` | No Docker Hub rate limits from the shared NAT IP | Same, or a private ECR pull-through cache |
+| Network | 2 AZs, one NAT gateway | Half the NAT cost | One NAT per AZ |
+
+## Documentation
+
+- [App contract](docs/app-contract.md): ports, env vars, endpoints
+- [Explain-back questions](docs/explain-back.md): stage-by-stage review
+- [Resiliency results](docs/resiliency.md)
+- [ECS vs EKS comparison](docs/comparison.md)
+- [Walkthrough script](docs/walkthrough.md)

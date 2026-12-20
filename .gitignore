@@ -87,8 +87,13 @@ __pycache__/
 **/.terraform/
 *.tfstate
 *.tfstate.*
-*.tfvars          # often ends up holding passwords
+# tfvars often end up holding passwords
+*.tfvars
 crash.log
+# do commit .terraform.lock.hcl (pins provider versions)
 
 # Keep resiliency evidence even though *.log is ignored
 !docs/**/*.log
+
+# Local env for docker compose (template .env.example IS committed)
+.env

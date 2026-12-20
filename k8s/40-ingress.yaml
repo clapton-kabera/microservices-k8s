@@ -1,0 +1,40 @@
+# EKS Auto Mode's built-in load balancer controller turns this Ingress into a
+# public Application Load Balancer. Nothing to install.
+# Docs: https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html
+apiVersion: eks.amazonaws.com/v1
+kind: IngressClassParams
+metadata:
+  name: alb # cluster-scoped: no namespace
+spec:
+  scheme: internet-facing
+  # Send traffic straight to pod IPs (the ALB health-checks each pod).
+  targetType: ip
+---
+apiVersion: networking.k8s.io/v1
+kind: IngressClass
+metadata:
+  name: alb
+spec:
+  controller: eks.amazonaws.com/alb
+  parameters:
+    apiGroup: eks.amazonaws.com
+    kind: IngressClassParams
+    name: alb
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: shopnow
+  namespace: shopnow
+spec:
+  ingressClassName: alb
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: frontend
+                port:
+                  number: 80
