@@ -32,9 +32,9 @@ VERSION = os.getenv("APP_VERSION", "1.0.0")
 DB_CONFIG = {
     "host": os.getenv("DB_HOST", "localhost"),
     "port": int(os.getenv("DB_PORT", "5432")),
-    "dbname": os.getenv("POSTGRES_NAME", "shopnow"),
-    "user": os.getenv("POSTGRES_USER", "shopnow"),
-    "password": os.getenv("POSTGRES_PASSWORD", "shopnow"),
+    "dbname": os.getenv("DB_NAME", "shopnow"),
+    "user": os.getenv("DB_USER", "shopnow"),
+    "password": os.getenv("DB_PASSWORD", "shopnow"),
     "connect_timeout": 3,
 }
 REDIS_HOST = os.getenv("REDIS_HOST", "localhost")
