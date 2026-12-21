@@ -1,7 +1,7 @@
 variable "region" {
   description = "AWS region for everything in this lab"
   type        = string
-  default     = "us-east-1"
+  default     = "eu-west-1"
 }
 
 variable "project" {
